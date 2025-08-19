@@ -1,0 +1,241 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Dodge Blast — Vertical Runner</title>
+<link href="https://fonts.googleapis.com/css2?family=Press+Start+2P&family=Nunito:wght@800&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --bg:#171821;
+    --ui:#ff1493;
+    --ui-dark:#8a0a59;
+    --text:#ffffff;
+    --accent:#ffd83d;
+  }
+  html,body{height:100%}
+  body{
+    margin:0; background:var(--bg); color:var(--text);
+    font-family: 'Nunito', system-ui, -apple-system, Segoe UI, Roboto, Helvetica, Arial, sans-serif;
+    display:grid; place-items:center;
+    overflow:hidden;
+  }
+  canvas{display:block; width:100vw; height:100vh; image-rendering: pixelated;}
+  .hud{
+    position:fixed; left:0; right:0; top:12px; display:flex; justify-content:center; pointer-events:none;
+    font-family:"Press Start 2P", system-ui, monospace;
+  }
+  .score{
+    font-size:34px; letter-spacing:1px;
+    text-shadow:0 0 12px rgba(255,216,61,.85), 0 0 24px rgba(255,216,61,.35);
+    color:var(--accent);
+    filter: drop-shadow(0 4px 0 rgba(0,0,0,.35));
+  }
+  .overlay{ position:fixed; inset:0; display:grid; place-items:center; background:transparent; }
+  .panel{ display:flex; flex-direction:column; align-items:center; gap:24px; }
+  .title{
+    font-family:"Press Start 2P", system-ui, monospace;
+    font-size:min(13vw, 84px);
+    line-height:1.05; text-align:center;
+    color:#ffe04e;
+    text-shadow: 0 10px 0 #e13371, 4px 4px 0 #e13371, 0 0 18px rgba(255,255,255,.15);
+    letter-spacing:2px; user-select:none;
+  }
+  .btn{
+    font-family:"Press Start 2P", system-ui, monospace;
+    font-size:min(6vw, 28px);
+    padding:20px 34px; background:var(--ui); color:#fff;
+    border:none; border-radius:18px;
+    box-shadow:0 12px 0 var(--ui-dark);
+    cursor:pointer; transform:translateY(0);
+    transition: transform .06s ease, box-shadow .06s ease;
+  }
+  .btn:active{ transform:translateY(6px); box-shadow:0 6px 0 var(--ui-dark); }
+  .subtitle{ font-size:14px; opacity:.8; text-align:center; margin-top:-8px; }
+  .hidden{display:none !important;}
+  .gameover{
+    position:fixed; inset:0; display:grid; place-items:center; background:rgba(0,0,0,.35);
+    backdrop-filter: blur(2px); text-align:center; font-family:"Press Start 2P", system-ui, monospace;
+  }
+  .gameover .box{
+    background:#11131b; border:2px solid #2b2e3c; padding:26px 24px; border-radius:16px; box-shadow:0 30px 80px rgba(0,0,0,.55);
+  }
+  .gameover h2{ margin:0 0 14px; color:#fff; font-size:28px; letter-spacing:1px; text-shadow:0 6px 0 #593d89; }
+  .gameover .big{ color:var(--accent); font-size:36px; margin:0 0 8px; text-shadow:0 0 8px rgba(255,216,61,.9), 0 0 20px rgba(255,216,61,.5); }
+  .gameover p{margin:6px 0 0; font-size:14px; color:#cbd5e1}
+  .kbd{background:#22273b; border:1px solid #445; padding:4px 6px; border-radius:6px}
+  @media (max-width:720px){ .gameover h2{font-size:22px} .gameover .big{font-size:30px} }
+</style>
+</head>
+<body>
+  <canvas id="game"></canvas>
+  <div class="hud"><div class="score" id="score">0</div></div>
+  <div class="overlay" id="menu">
+    <div class="panel">
+      <div class="title">DODGE<br>BLAST</div>
+      <button id="start" class="btn">START GAME</button>
+      <div class="subtitle">Move: &larr; / &rarr; or drag • Dodge the asteroids</div>
+    </div>
+  </div>
+  <div class="gameover hidden" id="gameover">
+    <div class="box">
+      <h2>GAME OVER</h2>
+      <div class="big" id="finalScore">0</div>
+      <p><span class="kbd">Click</span> or press <span class="kbd">Space</span> to restart</p>
+    </div>
+  </div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('game');
+  const ctx = canvas.getContext('2d');
+  let W=innerWidth, H=innerHeight;
+  const DPR = Math.min(2, devicePixelRatio || 1);
+  function resize(){
+    W = innerWidth; H = innerHeight;
+    canvas.width = W * DPR; canvas.height = H * DPR;
+    canvas.style.width = W + 'px'; canvas.style.height = H + 'px';
+    ctx.setTransform(DPR,0,0,DPR,0,0);
+  }
+  addEventListener('resize', resize, {passive:true}); resize();
+
+  const STATE = { MENU:0, PLAY:1, OVER:2 };
+  let state = STATE.MENU;
+
+  const player = { x: W * 0.5, y: H * 0.72, w: 36, h: 28, vx: 0, speed: 8, targetX: null };
+
+  const keys = new Set();
+  addEventListener('keydown', e => { if(['ArrowLeft','ArrowRight','a','d','A','D',' '].includes(e.key)) e.preventDefault(); keys.add(e.key); if(state===STATE.MENU && e.key===' ') begin(); });
+  addEventListener('keyup',   e => keys.delete(e.key));
+
+  let dragging = false;
+  addEventListener('pointerdown', e => {
+    if(state===STATE.MENU){ begin(); return; }
+    if(state===STATE.OVER){ restart(); return; }
+    dragging = true; player.targetX = e.clientX;
+  });
+  addEventListener('pointermove', e => { if(dragging){ player.targetX = e.clientX; } });
+  addEventListener('pointerup',   () => (dragging=false));
+
+  document.getElementById('start').addEventListener('click', begin);
+  document.getElementById('gameover').addEventListener('click', restart);
+  addEventListener('keydown', e => { if(state===STATE.OVER && e.key===' ') restart(); });
+
+  const world = { scrollSpeed: 4.0, t: 0, stars: [], obstacles: [], nextSpawn: 0 };
+
+  // *** New: 150× obstacle speed multiplier ***
+  const OBSTACLE_SPEED_MULT = 150;
+
+  let score = 0;
+  const scoreEl = document.getElementById('score');
+  const showScore = () => scoreEl.textContent = Math.floor(score).toLocaleString();
+
+  function initStars(){
+    world.stars.length = 0;
+    const count = Math.floor(W * H / 8000);
+    for(let i=0;i<count;i++){
+      world.stars.push({ x: Math.random()*W, y: Math.random()*H, r: Math.random() < 0.8 ? 1 : 2, spd: 1 + Math.random()*1.5 });
+    }
+  }
+  initStars();
+
+  function spawnObstacle(){
+    const minW = 34, maxW = Math.max(64, Math.min(160, W*0.25));
+    const w = minW + Math.random()*(maxW-minW);
+    const h = 26 + Math.random()*22;
+    const x = Math.random()*(W - w);
+    const y = -h - 30;
+    // original: world.scrollSpeed + Math.random()*2.2
+    const base = world.scrollSpeed + Math.random()*2.2;
+    const spd = base * OBSTACLE_SPEED_MULT;   // 150× faster
+    world.obstacles.push({x,y,w,h,spd});
+  }
+
+  function reset(){
+    score = 0; showScore();
+    world.obstacles.length = 0; world.nextSpawn = 0;
+    player.x = W*0.5; player.y = H*0.72; player.vx = 0; player.targetX = null;
+    initStars();
+  }
+
+  function begin(){
+    document.getElementById('menu').classList.add('hidden');
+    document.getElementById('gameover').classList.add('hidden');
+    reset(); state = STATE.PLAY;
+  }
+
+  function end(){
+    state = STATE.OVER;
+    document.getElementById('finalScore').textContent = Math.floor(score).toLocaleString();
+    document.getElementById('gameover').classList.remove('hidden');
+  }
+
+  function restart(){ begin(); }
+
+  function rectsOverlap(a,b){ return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y; }
+
+  function drawShip(x,y){
+    ctx.save(); ctx.translate(x, y);
+    const w = player.w, h = player.h;
+    ctx.fillStyle = '#3191ff'; ctx.beginPath(); ctx.moveTo(-w*0.5, 0); ctx.lineTo(0, -h); ctx.lineTo(w*0.5, 0); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#bfe0ff'; ctx.beginPath(); ctx.moveTo(-w*0.2, -h*0.35); ctx.lineTo(0, -h*0.75); ctx.lineTo(w*0.2, -h*0.35); ctx.closePath(); ctx.fill();
+    ctx.fillStyle = '#1f6ad1'; ctx.fillRect(-w*0.5, -h*0.1, w*0.2, h*0.1); ctx.fillRect(w*0.3, -h*0.1, w*0.2, h*0.1);
+    ctx.fillStyle = '#eee'; ctx.fillRect(-w*0.18, 2, 4, 12 + Math.sin(world.t*20)*2); ctx.fillRect( w*0.14, 2, 4, 12 + Math.cos(world.t*20)*2);
+    ctx.restore();
+  }
+
+  function drawStarfield(dt){
+    ctx.fillStyle = '#171821'; ctx.fillRect(0,0,W,H);
+    ctx.fillStyle = '#ffffff';
+    for(const s of world.stars){
+      s.y += s.spd * world.scrollSpeed * 0.4 * dt;
+      if(s.y > H+3){ s.y = -3; s.x = Math.random()*W; }
+      ctx.fillRect(s.x, s.y, s.r, s.r);
+    }
+  }
+
+  function drawObstacles(dt){
+    ctx.fillStyle = '#7782a9';
+    for(const o of world.obstacles){ o.y += o.spd * dt; ctx.fillRect(o.x, o.y, o.w, o.h); }
+    world.obstacles = world.obstacles.filter(o => o.y < H + 60);
+  }
+
+  let last = performance.now();
+  function tick(now){
+    const dt = Math.min(0.03, (now - last)/1000); last = now; world.t += dt;
+
+    if(state === STATE.PLAY){
+      world.nextSpawn -= dt;
+      const minDelay = 0.35;
+      const delay = Math.max(minDelay, 0.9 - Math.min(0.6, (score/1000)));
+      if(world.nextSpawn <= 0){ spawnObstacle(); world.nextSpawn = delay; }
+    }
+
+    drawStarfield(dt);
+
+    if(state === STATE.PLAY){
+      const left = keys.has('ArrowLeft') || keys.has('a') || keys.has('A');
+      const right = keys.has('ArrowRight') || keys.has('d') || keys.has('D');
+      let ax = 0; if(left) ax -= 1; if(right) ax += 1;
+      if(player.targetX !== null){ const diff = player.targetX - player.x; ax += Math.max(-1, Math.min(1, diff/120)); }
+      player.vx = ax * player.speed; player.x += player.vx;
+      player.x = Math.max(player.w*0.5, Math.min(W - player.w*0.5, player.x));
+
+      drawObstacles(dt);
+      const pRect = {x:player.x-player.w*0.5, y:player.y-player.h, w:player.w, h:player.h};
+      for(const o of world.obstacles){ if(rectsOverlap(pRect, o)){ end(); break; } }
+
+      drawShip(player.x, player.y);
+
+      score += world.scrollSpeed * 60 * dt; showScore();
+    } else {
+      drawObstacles(0); drawShip(W*0.5, H*0.65);
+    }
+
+    requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
+})();
+</script>
+</body>
+</html>
